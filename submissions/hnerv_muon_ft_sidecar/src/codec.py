@@ -58,6 +58,7 @@ LATENT_DIM_ORDER = (
     12, 20, 24, 5, 22, 0, 16, 11, 15, 6, 21, 18, 2, 26,
     14, 4, 25, 1, 27, 9, 23, 17, 7, 8, 10, 3, 13, 19,
 )
+SIDECAR_DELTAS_X100 = np.array([-10, -5, -2, 2, 5, 10], dtype=np.int8)
 
 
 def zigzag_decode_u8(arr_u8):
@@ -136,11 +137,20 @@ def apply_latent_sidecar(latents, data):
         return latents
     raw = brotli.decompress(data)
     arr = np.frombuffer(raw, dtype=np.uint8)
-    if arr.size != N_PAIRS * 2:
+    if arr.size == N_PAIRS:
+        choices = arr.astype(np.int64)
+        valid = choices != 0
+        idx = choices[valid] - 1
+        dims = np.full(N_PAIRS, 255, dtype=np.int64)
+        codes = np.zeros(N_PAIRS, dtype=np.float32)
+        dims[valid] = idx // len(SIDECAR_DELTAS_X100)
+        codes[valid] = SIDECAR_DELTAS_X100[idx % len(SIDECAR_DELTAS_X100)].astype(np.float32)
+    elif arr.size == N_PAIRS * 2:
+        pairs = arr.reshape(N_PAIRS, 2)
+        dims = pairs[:, 0].astype(np.int64)
+        codes = pairs[:, 1].view(np.int8).astype(np.float32)
+    else:
         raise ValueError("bad latent sidecar length")
-    pairs = arr.reshape(N_PAIRS, 2)
-    dims = pairs[:, 0].astype(np.int64)
-    codes = pairs[:, 1].view(np.int8).astype(np.float32)
     valid = dims != 255
     if np.any(dims[valid] >= LATENT_DIM):
         raise ValueError("bad latent sidecar dimension")
