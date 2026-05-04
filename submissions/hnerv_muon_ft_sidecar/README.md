@@ -6,7 +6,7 @@ latent-correction sidecar.
 Contents:
 
 - schema-driven decoder packing with fixed tensor order, per-tensor byte maps,
-  and fp16 scales;
+  fp16 scales, and self-delimiting split Brotli streams;
 - compact centered-delta uint8 latent packing under raw LZMA;
 - split-packed sidecar with an in-archive ranked Huffman length vector and
   a compact combination-ranked no-op table, selected from
@@ -17,11 +17,11 @@ Contents:
 Projected from the full 600-pair grid search:
 
 ```text
-archive.zip:        178,318 bytes
+archive.zip:        178,260 bytes
 SegNet distortion:  about 0.00056018
 PoseNet distortion: about 0.00003286
-compression rate:   about 0.00474939
-projected score:    about 0.19288
+compression rate:   about 0.00474784
+projected score:    about 0.19284
 ```
 
 The sidecar is included in `archive.zip`; inflation does not read source video

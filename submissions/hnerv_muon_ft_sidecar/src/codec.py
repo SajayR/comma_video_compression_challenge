@@ -3,7 +3,7 @@
 This stores the fixed model schema in code and keeps all video-specific payload
 inside archive.zip:
 
-  decoder: Brotli(q-bytes + fp16 scale per tensor)
+  decoder: concatenated Brotli streams of q-bytes + fp16 scale per tensor
   latents: raw LZMA(fp16 min/scale per dim + centered temporal-delta uint8 latent codes)
   sidecar: Brotli((u8 dim, i8 delta_x100) per frame pair)
 """
@@ -19,7 +19,7 @@ import torch
 from model import HNeRVDecoder
 
 
-DECODER_BLOB_LEN = 162_222
+DECODER_BLOB_LEN = 162_164
 LATENT_BLOB_LEN = 15_389
 N_PAIRS = 600
 LATENT_DIM = 28
@@ -33,6 +33,7 @@ DECODER_STORAGE_ORDER = (
     14, 22, 7, 6, 19, 10, 25, 4, 20, 9, 12, 15, 5, 11,
     18, 1, 21, 3, 27, 13, 2, 26, 24, 17, 16, 23, 8, 0,
 )
+DECODER_STREAM_ENDS = (1, 2, 22, 23, 26, 27, 28)
 
 CONV4_STORAGE_PERMS = {
     2: (3, 0, 2, 1),
@@ -238,8 +239,25 @@ def decode_mapped_u8(arr_u8, byte_map):
     raise ValueError(f"unknown decoder byte map: {byte_map}")
 
 
+def decompress_brotli_streams(data, n_streams):
+    outputs = []
+    pos = 0
+    for _ in range(n_streams):
+        dec = brotli.Decompressor()
+        chunks = []
+        while pos < len(data) and not dec.is_finished():
+            chunks.append(dec.process(data[pos:pos + 1]))
+            pos += 1
+        if not dec.is_finished():
+            raise ValueError("truncated compact decoder payload")
+        outputs.append(b"".join(chunks))
+    if pos != len(data):
+        raise ValueError("trailing compact decoder payload")
+    return b"".join(outputs)
+
+
 def decode_decoder_compact(data):
-    raw = brotli.decompress(data)
+    raw = decompress_brotli_streams(data, len(DECODER_STREAM_ENDS))
     probe = HNeRVDecoder(
         latent_dim=LATENT_DIM,
         base_channels=BASE_CHANNELS,
