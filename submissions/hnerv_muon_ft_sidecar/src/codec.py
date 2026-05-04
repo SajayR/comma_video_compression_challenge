@@ -16,7 +16,7 @@ import torch
 from model import HNeRVDecoder
 
 
-DECODER_BLOB_LEN = 162_225
+DECODER_BLOB_LEN = 162_222
 LATENT_BLOB_LEN = 15_593
 N_PAIRS = 600
 LATENT_DIM = 28
@@ -24,7 +24,7 @@ BASE_CHANNELS = 36
 EVAL_SIZE = (384, 512)
 
 DECODER_STORAGE_ORDER = (
-    7, 22, 14, 6, 19, 10, 25, 4, 20, 9, 12, 15, 5, 11,
+    14, 22, 7, 6, 19, 10, 25, 4, 20, 9, 12, 15, 5, 11,
     18, 1, 21, 3, 27, 13, 2, 26, 24, 17, 16, 23, 8, 0,
 )
 
