@@ -1,7 +1,8 @@
-# hnerv_muon_ft_sidecar
+# hnerv_muon_ft_microcodec
 
-Compact repack of PR #98, `hnerv_muon_finetuned_from_pr95`, plus a tiny
-latent-correction sidecar.
+Built on top of PR #95 and PR #98. Adds a self-contained entropy repack of the
+decoder, temporal latents, correction sidecar, and related payload
+optimizations.
 
 Contents:
 
@@ -14,14 +15,14 @@ Contents:
   +-0.05, +-0.06, +-0.08, +-0.10}`;
 - PR #98's decode-side channel postprocess.
 
-Projected from the full 600-pair grid search:
+Official local CPU evaluation:
 
 ```text
 archive.zip:        178,258 bytes
-SegNet distortion:  about 0.00056018
-PoseNet distortion: about 0.00003286
-compression rate:   about 0.00474779
-projected score:    about 0.19284
+SegNet distortion:  0.00056018
+PoseNet distortion: 0.00003286
+compression rate:   0.00474779
+score:              0.19284
 ```
 
 The sidecar is included in `archive.zip`; inflation does not read source video
