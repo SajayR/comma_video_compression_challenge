@@ -58,9 +58,12 @@ LATENT_DIM_ORDER = (
     12, 20, 24, 5, 22, 0, 16, 11, 15, 6, 21, 18, 2, 26,
     14, 4, 25, 1, 27, 9, 23, 17, 7, 8, 10, 3, 13, 19,
 )
-SIDECAR_DELTAS_X100 = np.array([-10, -5, -2, 2, 5, 10], dtype=np.int8)
+SIDECAR_DELTAS_X100 = np.array(
+    [-10, -8, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 8, 10],
+    dtype=np.int8,
+)
 SIDECAR_BASE = 1 + LATENT_DIM * len(SIDECAR_DELTAS_X100)
-SIDECAR_PACKED_LEN = 556
+SIDECAR_PACKED_LEN = 661
 
 
 def zigzag_decode_u8(arr_u8):
