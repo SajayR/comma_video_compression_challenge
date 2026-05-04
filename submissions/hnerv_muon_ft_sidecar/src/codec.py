@@ -9,6 +9,7 @@ inside archive.zip:
 """
 import io
 import lzma
+import math
 
 import brotli
 import numpy as np
@@ -70,9 +71,12 @@ SIDECAR_BASE = 1 + LATENT_DIM * len(SIDECAR_DELTAS_X100)
 SIDECAR_PACKED_LEN = 661
 SIDECAR_SPLIT_LEN = 656
 SIDECAR_HUFF_LEN = 614
+SIDECAR_HUFF_COMB_LEN = 609
+SIDECAR_NOOP_RANK_PREFIX_LEN = 4
 SIDECAR_NOOP_TABLE_LEN = 7
 SIDECAR_DIM_PACKED_LEN = 359
 SIDECAR_DELTA_HUFF_LENGTHS_LEN = 8
+SIDECAR_DELTA_HUFF3_LENGTHS_LEN = 6
 
 
 def unpack_nibbles(data, n):
@@ -81,6 +85,19 @@ def unpack_nibbles(data, n):
     unpacked[0::2] = arr & 15
     unpacked[1::2] = arr >> 4
     return unpacked[:n]
+
+
+def unpack_3bit_lengths(data, n, offset):
+    out = np.empty(n, dtype=np.uint8)
+    bit_pos = 0
+    for i in range(n):
+        value = 0
+        for _ in range(3):
+            byte = data[bit_pos // 8]
+            value = (value << 1) | ((byte >> (7 - (bit_pos % 8))) & 1)
+            bit_pos += 1
+        out[i] = value + offset
+    return out
 
 
 def decode_canonical_huffman(data, lengths, n_symbols):
@@ -113,6 +130,20 @@ def decode_canonical_huffman(data, lengths, n_symbols):
                 cur = 0
                 cur_len = 0
     raise ValueError("truncated Huffman sidecar")
+
+
+def decode_combination_colex(rank, n, k):
+    combo = [0] * k
+    x = n
+    for i in range(k, 0, -1):
+        x -= 1
+        while math.comb(x, i) > rank:
+            x -= 1
+        combo[i - 1] = x
+        rank -= math.comb(x, i)
+    if rank:
+        raise ValueError("bad combination rank")
+    return np.array(combo, dtype=np.int64)
 
 
 def zigzag_decode_u8(arr_u8):
@@ -198,12 +229,42 @@ def apply_latent_sidecar(latents, data):
         return latents
     raw = data
     if len(raw) not in (
-        SIDECAR_HUFF_LEN, SIDECAR_SPLIT_LEN, SIDECAR_PACKED_LEN,
-        N_PAIRS, N_PAIRS * 2,
+        SIDECAR_HUFF_COMB_LEN, SIDECAR_HUFF_LEN, SIDECAR_SPLIT_LEN,
+        SIDECAR_PACKED_LEN, N_PAIRS, N_PAIRS * 2,
     ):
         raw = brotli.decompress(data)
     arr = np.frombuffer(raw, dtype=np.uint8)
-    if arr.size in (SIDECAR_HUFF_LEN, SIDECAR_SPLIT_LEN):
+    if arr.size == SIDECAR_HUFF_COMB_LEN:
+        noop_count = raw[0]
+        noop_rank = int.from_bytes(raw[1:SIDECAR_NOOP_RANK_PREFIX_LEN], "little")
+        noop_pos = decode_combination_colex(noop_rank, N_PAIRS, noop_count)
+        valid_mask = np.ones(N_PAIRS, dtype=bool)
+        valid_mask[noop_pos] = False
+        n_valid = int(valid_mask.sum())
+
+        dim_start = SIDECAR_NOOP_RANK_PREFIX_LEN
+        dim_end = dim_start + SIDECAR_DIM_PACKED_LEN
+        value = int.from_bytes(raw[dim_start:dim_end], "little")
+        dims_valid = np.empty(n_valid, dtype=np.int64)
+        for i in range(n_valid):
+            value, dims_valid[i] = divmod(value, LATENT_DIM)
+        if value:
+            raise ValueError("bad compact Huffman sidecar dimensions")
+
+        len_start = dim_end
+        len_end = len_start + SIDECAR_DELTA_HUFF3_LENGTHS_LEN
+        lengths = unpack_3bit_lengths(
+            raw[len_start:len_end], len(SIDECAR_DELTAS_X100), 2
+        )
+        delta_valid = decode_canonical_huffman(
+            raw[len_end:], lengths, n_valid
+        ).astype(np.int64)
+
+        dims = np.full(N_PAIRS, 255, dtype=np.int64)
+        codes = np.zeros(N_PAIRS, dtype=np.float32)
+        dims[valid_mask] = dims_valid
+        codes[valid_mask] = SIDECAR_DELTAS_X100[delta_valid].astype(np.float32)
+    elif arr.size in (SIDECAR_HUFF_LEN, SIDECAR_SPLIT_LEN):
         noop_count = raw[0]
         noop_pos = np.frombuffer(
             raw[1:1 + 2 * noop_count], dtype="<u2"
