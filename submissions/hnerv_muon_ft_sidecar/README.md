@@ -8,8 +8,8 @@ Contents:
 - schema-driven decoder packing with fixed tensor order, per-tensor byte maps,
   and fp16 scales;
 - compact centered-delta uint8 latent packing under raw LZMA;
-- split-packed sidecar with in-archive Huffman lengths and a compact
-  combination-ranked no-op table, selected from
+- split-packed sidecar with an in-archive ranked Huffman length vector and
+  a compact combination-ranked no-op table, selected from
   `dim in 0..27` and `delta in {+-0.01, +-0.02, +-0.03, +-0.04,
   +-0.05, +-0.06, +-0.08, +-0.10}`;
 - PR #98's decode-side channel postprocess.
@@ -17,10 +17,10 @@ Contents:
 Projected from the full 600-pair grid search:
 
 ```text
-archive.zip:        178,320 bytes
+archive.zip:        178,318 bytes
 SegNet distortion:  about 0.00056018
 PoseNet distortion: about 0.00003286
-compression rate:   about 0.00474944
+compression rate:   about 0.00474939
 projected score:    about 0.19288
 ```
 
