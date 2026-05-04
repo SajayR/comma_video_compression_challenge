@@ -4,7 +4,7 @@ This stores the fixed model schema in code and keeps all video-specific payload
 inside archive.zip:
 
   decoder: Brotli(q-bytes + fp16 scale per tensor)
-  latents: Brotli(fp16 min/scale per dim + uint8 latent codes)
+  latents: raw LZMA(fp16 min/scale per dim + centered temporal-delta uint8 latent codes)
   sidecar: Brotli((u8 dim, i8 delta_x100) per frame pair)
 """
 import io
@@ -18,7 +18,7 @@ from model import HNeRVDecoder
 
 
 DECODER_BLOB_LEN = 162_222
-LATENT_BLOB_LEN = 15_488
+LATENT_BLOB_LEN = 15_389
 N_PAIRS = 600
 LATENT_DIM = 28
 BASE_CHANNELS = 36
@@ -59,8 +59,8 @@ DECODER_BYTE_MAPS = {
 }
 
 LATENT_DIM_ORDER = (
-    12, 20, 24, 5, 22, 0, 16, 11, 15, 6, 21, 18, 2, 26,
-    14, 4, 25, 1, 27, 9, 23, 17, 7, 8, 10, 3, 13, 19,
+    26, 0, 24, 15, 14, 21, 22, 18, 4, 11, 3, 6, 10, 16,
+    7, 8, 23, 5, 9, 25, 13, 19, 27, 1, 2, 17, 20, 12,
 )
 SIDECAR_DELTAS_X100 = np.array(
     [-10, -8, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 8, 10],
@@ -138,7 +138,14 @@ def decode_latents_compact(data):
     stored = np.frombuffer(buf.read(N_PAIRS * LATENT_DIM), dtype=np.uint8)
     if stored.size != N_PAIRS * LATENT_DIM:
         raise ValueError("truncated compact latent payload")
-    q_ordered = stored.reshape(LATENT_DIM, N_PAIRS).T.copy()
+    delta_ordered = stored.reshape(LATENT_DIM, N_PAIRS)
+    q_ordered = delta_ordered.copy()
+    q_ordered[:, 1:] = np.cumsum(
+        ((delta_ordered[:, 1:].astype(np.int16) - 128) & 255),
+        axis=1,
+        dtype=np.uint16,
+    ).astype(np.uint8) + delta_ordered[:, :1]
+    q_ordered = q_ordered.T.copy()
     q = np.empty((N_PAIRS, LATENT_DIM), dtype=np.uint8)
     q[:, LATENT_DIM_ORDER] = q_ordered
     return torch.from_numpy(q.astype(np.float32)) * scales.unsqueeze(0) + mins.unsqueeze(0)
