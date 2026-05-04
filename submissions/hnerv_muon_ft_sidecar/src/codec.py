@@ -69,8 +69,50 @@ SIDECAR_DELTAS_X100 = np.array(
 SIDECAR_BASE = 1 + LATENT_DIM * len(SIDECAR_DELTAS_X100)
 SIDECAR_PACKED_LEN = 661
 SIDECAR_SPLIT_LEN = 656
+SIDECAR_HUFF_LEN = 614
 SIDECAR_NOOP_TABLE_LEN = 7
 SIDECAR_DIM_PACKED_LEN = 359
+SIDECAR_DELTA_HUFF_LENGTHS_LEN = 8
+
+
+def unpack_nibbles(data, n):
+    arr = np.frombuffer(data, dtype=np.uint8)
+    unpacked = np.empty(arr.size * 2, dtype=np.uint8)
+    unpacked[0::2] = arr & 15
+    unpacked[1::2] = arr >> 4
+    return unpacked[:n]
+
+
+def decode_canonical_huffman(data, lengths, n_symbols):
+    decode = {}
+    code = 0
+    prev_len = 0
+    for sym, length in sorted(
+        ((sym, int(length)) for sym, length in enumerate(lengths) if length),
+        key=lambda x: (x[1], x[0]),
+    ):
+        code <<= length - prev_len
+        decode[(length, code)] = sym
+        code += 1
+        prev_len = length
+
+    out = np.empty(n_symbols, dtype=np.uint8)
+    out_pos = 0
+    cur = 0
+    cur_len = 0
+    for byte in data:
+        for shift in range(7, -1, -1):
+            cur = (cur << 1) | ((byte >> shift) & 1)
+            cur_len += 1
+            sym = decode.get((cur_len, cur))
+            if sym is not None:
+                out[out_pos] = sym
+                out_pos += 1
+                if out_pos == n_symbols:
+                    return out
+                cur = 0
+                cur_len = 0
+    raise ValueError("truncated Huffman sidecar")
 
 
 def zigzag_decode_u8(arr_u8):
@@ -155,10 +197,13 @@ def apply_latent_sidecar(latents, data):
     if not data:
         return latents
     raw = data
-    if len(raw) not in (SIDECAR_SPLIT_LEN, SIDECAR_PACKED_LEN, N_PAIRS, N_PAIRS * 2):
+    if len(raw) not in (
+        SIDECAR_HUFF_LEN, SIDECAR_SPLIT_LEN, SIDECAR_PACKED_LEN,
+        N_PAIRS, N_PAIRS * 2,
+    ):
         raw = brotli.decompress(data)
     arr = np.frombuffer(raw, dtype=np.uint8)
-    if arr.size == SIDECAR_SPLIT_LEN:
+    if arr.size in (SIDECAR_HUFF_LEN, SIDECAR_SPLIT_LEN):
         noop_count = raw[0]
         noop_pos = np.frombuffer(
             raw[1:1 + 2 * noop_count], dtype="<u2"
@@ -178,12 +223,16 @@ def apply_latent_sidecar(latents, data):
         if value:
             raise ValueError("bad split sidecar dimensions")
 
-        packed_delta = brotli.decompress(raw[dim_end:])
-        delta_idx = np.frombuffer(packed_delta, dtype=np.uint8)
-        unpacked = np.empty(delta_idx.size * 2, dtype=np.uint8)
-        unpacked[0::2] = delta_idx & 15
-        unpacked[1::2] = delta_idx >> 4
-        delta_valid = unpacked[:n_valid].astype(np.int64)
+        if arr.size == SIDECAR_HUFF_LEN:
+            len_start = dim_end
+            len_end = len_start + SIDECAR_DELTA_HUFF_LENGTHS_LEN
+            lengths = unpack_nibbles(raw[len_start:len_end], len(SIDECAR_DELTAS_X100))
+            delta_valid = decode_canonical_huffman(
+                raw[len_end:], lengths, n_valid
+            ).astype(np.int64)
+        else:
+            packed_delta = brotli.decompress(raw[dim_end:])
+            delta_valid = unpack_nibbles(packed_delta, n_valid).astype(np.int64)
 
         dims = np.full(N_PAIRS, 255, dtype=np.int64)
         codes = np.zeros(N_PAIRS, dtype=np.float32)
