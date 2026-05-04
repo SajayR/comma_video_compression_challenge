@@ -8,6 +8,7 @@ inside archive.zip:
   sidecar: Brotli((u8 dim, i8 delta_x100) per frame pair)
 """
 import io
+import lzma
 
 import brotli
 import numpy as np
@@ -17,11 +18,14 @@ from model import HNeRVDecoder
 
 
 DECODER_BLOB_LEN = 162_222
-LATENT_BLOB_LEN = 15_593
+LATENT_BLOB_LEN = 15_488
 N_PAIRS = 600
 LATENT_DIM = 28
 BASE_CHANNELS = 36
 EVAL_SIZE = (384, 512)
+LATENT_LZMA_FILTERS = [
+    {"id": lzma.FILTER_LZMA1, "dict_size": 4096, "lc": 3, "lp": 0, "pb": 0}
+]
 
 DECODER_STORAGE_ORDER = (
     14, 22, 7, 6, 19, 10, 25, 4, 20, 9, 12, 15, 5, 11,
@@ -120,7 +124,7 @@ def decode_decoder_compact(data):
 
 
 def decode_latents_compact(data):
-    raw = brotli.decompress(data)
+    raw = lzma.decompress(data, format=lzma.FORMAT_RAW, filters=LATENT_LZMA_FILTERS)
     buf = io.BytesIO(raw)
     mins = torch.from_numpy(
         np.frombuffer(buf.read(LATENT_DIM * 2), dtype=np.float16).copy()
