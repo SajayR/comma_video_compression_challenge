@@ -1,0 +1,169 @@
+"""Compact inflater-side codec for PR #98's fine-tuned HNeRV payload.
+
+This stores the fixed model schema in code and keeps all video-specific payload
+inside archive.zip:
+
+  decoder: Brotli(q-bytes + fp16 scale per tensor)
+  latents: Brotli(fp16 min/scale per dim + uint8 latent codes)
+  sidecar: Brotli((u8 dim, i8 delta_x100) per frame pair)
+"""
+import io
+
+import brotli
+import numpy as np
+import torch
+
+from model import HNeRVDecoder
+
+
+DECODER_BLOB_LEN = 162_225
+LATENT_BLOB_LEN = 15_593
+N_PAIRS = 600
+LATENT_DIM = 28
+BASE_CHANNELS = 36
+EVAL_SIZE = (384, 512)
+
+DECODER_STORAGE_ORDER = (
+    7, 22, 14, 6, 19, 10, 25, 4, 20, 9, 12, 15, 5, 11,
+    18, 1, 21, 3, 27, 13, 2, 26, 24, 17, 16, 23, 8, 0,
+)
+
+CONV4_STORAGE_PERMS = {
+    2: (3, 0, 2, 1),
+    4: (3, 0, 2, 1),
+    6: (0, 1, 2, 3),
+    8: (3, 0, 1, 2),
+    10: (3, 0, 2, 1),
+    12: (3, 0, 1, 2),
+    14: (1, 0, 2, 3),
+    16: (3, 0, 2, 1),
+    18: (1, 0, 2, 3),
+    20: (0, 3, 2, 1),
+    22: (0, 3, 2, 1),
+    24: (0, 2, 3, 1),
+    26: (0, 1, 3, 2),
+}
+CONV4_INVERSE_PERMS = {
+    idx: tuple(np.argsort(perm)) for idx, perm in CONV4_STORAGE_PERMS.items()
+}
+
+DECODER_BYTE_MAPS = {
+    9: "negzig",
+    14: "negzig",
+    20: "twos",
+    27: "off",
+}
+
+LATENT_DIM_ORDER = (
+    12, 20, 24, 5, 22, 0, 16, 11, 15, 6, 21, 18, 2, 26,
+    14, 4, 25, 1, 27, 9, 23, 17, 7, 8, 10, 3, 13, 19,
+)
+
+
+def zigzag_decode_u8(arr_u8):
+    arr = arr_u8.astype(np.int32)
+    return np.where(arr % 2 == 0, arr // 2, -(arr // 2) - 1).astype(np.int8)
+
+
+def decode_mapped_u8(arr_u8, byte_map):
+    if byte_map == "zig":
+        return zigzag_decode_u8(arr_u8)
+    if byte_map == "negzig":
+        return (-zigzag_decode_u8(arr_u8).astype(np.int16)).astype(np.int8)
+    if byte_map == "off":
+        return (arr_u8.astype(np.int16) - 128).astype(np.int8)
+    if byte_map == "twos":
+        return arr_u8.view(np.int8)
+    raise ValueError(f"unknown decoder byte map: {byte_map}")
+
+
+def decode_decoder_compact(data):
+    raw = brotli.decompress(data)
+    probe = HNeRVDecoder(
+        latent_dim=LATENT_DIM,
+        base_channels=BASE_CHANNELS,
+        eval_size=EVAL_SIZE,
+    )
+    items = list(probe.state_dict().items())
+    pos = 0
+    sd = {}
+
+    for idx in DECODER_STORAGE_ORDER:
+        name, tensor = items[idx]
+        shape = tuple(tensor.shape)
+        numel = int(tensor.numel())
+        zz = np.frombuffer(raw, dtype=np.uint8, count=numel, offset=pos)
+        pos += numel
+        scale = np.frombuffer(raw, dtype=np.float16, count=1, offset=pos)[0]
+        pos += 2
+
+        q = decode_mapped_u8(zz, DECODER_BYTE_MAPS.get(idx, "zig"))
+        if len(shape) == 4:
+            storage_perm = CONV4_STORAGE_PERMS[idx]
+            inverse_perm = CONV4_INVERSE_PERMS[idx]
+            stored_shape = tuple(shape[i] for i in storage_perm)
+            q = q.reshape(stored_shape)
+            q = np.transpose(q, inverse_perm).copy()
+        else:
+            q = q.reshape(shape)
+        sd[name] = torch.from_numpy(q.astype(np.float32)) * float(scale)
+
+    if pos != len(raw):
+        raise ValueError("trailing or truncated compact decoder payload")
+    return sd
+
+
+def decode_latents_compact(data):
+    raw = brotli.decompress(data)
+    buf = io.BytesIO(raw)
+    mins = torch.from_numpy(
+        np.frombuffer(buf.read(LATENT_DIM * 2), dtype=np.float16).copy()
+    ).float()
+    scales = torch.from_numpy(
+        np.frombuffer(buf.read(LATENT_DIM * 2), dtype=np.float16).copy()
+    ).float()
+    stored = np.frombuffer(buf.read(N_PAIRS * LATENT_DIM), dtype=np.uint8)
+    if stored.size != N_PAIRS * LATENT_DIM:
+        raise ValueError("truncated compact latent payload")
+    q_ordered = stored.reshape(LATENT_DIM, N_PAIRS).T.copy()
+    q = np.empty((N_PAIRS, LATENT_DIM), dtype=np.uint8)
+    q[:, LATENT_DIM_ORDER] = q_ordered
+    return torch.from_numpy(q.astype(np.float32)) * scales.unsqueeze(0) + mins.unsqueeze(0)
+
+
+def apply_latent_sidecar(latents, data):
+    if not data:
+        return latents
+    raw = brotli.decompress(data)
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    if arr.size != N_PAIRS * 2:
+        raise ValueError("bad latent sidecar length")
+    pairs = arr.reshape(N_PAIRS, 2)
+    dims = pairs[:, 0].astype(np.int64)
+    codes = pairs[:, 1].view(np.int8).astype(np.float32)
+    valid = dims != 255
+    if np.any(dims[valid] >= LATENT_DIM):
+        raise ValueError("bad latent sidecar dimension")
+    if valid.any():
+        row = torch.from_numpy(np.nonzero(valid)[0])
+        col = torch.from_numpy(dims[valid])
+        delta = torch.from_numpy(codes[valid] / 100.0).to(latents.dtype)
+        latents = latents.clone()
+        latents[row, col] += delta
+    return latents
+
+
+def parse_archive(archive_bytes):
+    decoder_blob = archive_bytes[:DECODER_BLOB_LEN]
+    latent_blob = archive_bytes[DECODER_BLOB_LEN:DECODER_BLOB_LEN + LATENT_BLOB_LEN]
+    sidecar_blob = archive_bytes[DECODER_BLOB_LEN + LATENT_BLOB_LEN:]
+    if not decoder_blob or not latent_blob:
+        raise ValueError("bad compact archive")
+    meta = {
+        "n_pairs": N_PAIRS,
+        "latent_dim": LATENT_DIM,
+        "base_channels": BASE_CHANNELS,
+        "eval_size": list(EVAL_SIZE),
+    }
+    latents = apply_latent_sidecar(decode_latents_compact(latent_blob), sidecar_blob)
+    return decode_decoder_compact(decoder_blob), latents, meta
