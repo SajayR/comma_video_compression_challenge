@@ -68,6 +68,9 @@ SIDECAR_DELTAS_X100 = np.array(
 )
 SIDECAR_BASE = 1 + LATENT_DIM * len(SIDECAR_DELTAS_X100)
 SIDECAR_PACKED_LEN = 661
+SIDECAR_SPLIT_LEN = 656
+SIDECAR_NOOP_TABLE_LEN = 7
+SIDECAR_DIM_PACKED_LEN = 359
 
 
 def zigzag_decode_u8(arr_u8):
@@ -145,10 +148,41 @@ def apply_latent_sidecar(latents, data):
     if not data:
         return latents
     raw = data
-    if len(raw) not in (SIDECAR_PACKED_LEN, N_PAIRS, N_PAIRS * 2):
+    if len(raw) not in (SIDECAR_SPLIT_LEN, SIDECAR_PACKED_LEN, N_PAIRS, N_PAIRS * 2):
         raw = brotli.decompress(data)
     arr = np.frombuffer(raw, dtype=np.uint8)
-    if arr.size == SIDECAR_PACKED_LEN:
+    if arr.size == SIDECAR_SPLIT_LEN:
+        noop_count = raw[0]
+        noop_pos = np.frombuffer(
+            raw[1:1 + 2 * noop_count], dtype="<u2"
+        ).astype(np.int64)
+        if noop_count * 2 + 1 != SIDECAR_NOOP_TABLE_LEN:
+            raise ValueError("bad split sidecar no-op table")
+        valid_mask = np.ones(N_PAIRS, dtype=bool)
+        valid_mask[noop_pos] = False
+        n_valid = int(valid_mask.sum())
+
+        dim_start = SIDECAR_NOOP_TABLE_LEN
+        dim_end = dim_start + SIDECAR_DIM_PACKED_LEN
+        value = int.from_bytes(raw[dim_start:dim_end], "little")
+        dims_valid = np.empty(n_valid, dtype=np.int64)
+        for i in range(n_valid):
+            value, dims_valid[i] = divmod(value, LATENT_DIM)
+        if value:
+            raise ValueError("bad split sidecar dimensions")
+
+        packed_delta = brotli.decompress(raw[dim_end:])
+        delta_idx = np.frombuffer(packed_delta, dtype=np.uint8)
+        unpacked = np.empty(delta_idx.size * 2, dtype=np.uint8)
+        unpacked[0::2] = delta_idx & 15
+        unpacked[1::2] = delta_idx >> 4
+        delta_valid = unpacked[:n_valid].astype(np.int64)
+
+        dims = np.full(N_PAIRS, 255, dtype=np.int64)
+        codes = np.zeros(N_PAIRS, dtype=np.float32)
+        dims[valid_mask] = dims_valid
+        codes[valid_mask] = SIDECAR_DELTAS_X100[delta_valid].astype(np.float32)
+    elif arr.size == SIDECAR_PACKED_LEN:
         value = int.from_bytes(raw, "little")
         choices = np.empty(N_PAIRS, dtype=np.int64)
         for i in range(N_PAIRS):
