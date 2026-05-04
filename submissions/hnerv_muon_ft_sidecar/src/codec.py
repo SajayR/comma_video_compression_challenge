@@ -59,6 +59,8 @@ LATENT_DIM_ORDER = (
     14, 4, 25, 1, 27, 9, 23, 17, 7, 8, 10, 3, 13, 19,
 )
 SIDECAR_DELTAS_X100 = np.array([-10, -5, -2, 2, 5, 10], dtype=np.int8)
+SIDECAR_BASE = 1 + LATENT_DIM * len(SIDECAR_DELTAS_X100)
+SIDECAR_PACKED_LEN = 556
 
 
 def zigzag_decode_u8(arr_u8):
@@ -135,9 +137,24 @@ def decode_latents_compact(data):
 def apply_latent_sidecar(latents, data):
     if not data:
         return latents
-    raw = brotli.decompress(data)
+    raw = data
+    if len(raw) not in (SIDECAR_PACKED_LEN, N_PAIRS, N_PAIRS * 2):
+        raw = brotli.decompress(data)
     arr = np.frombuffer(raw, dtype=np.uint8)
-    if arr.size == N_PAIRS:
+    if arr.size == SIDECAR_PACKED_LEN:
+        value = int.from_bytes(raw, "little")
+        choices = np.empty(N_PAIRS, dtype=np.int64)
+        for i in range(N_PAIRS):
+            value, choices[i] = divmod(value, SIDECAR_BASE)
+        if value:
+            raise ValueError("bad packed latent sidecar")
+        valid = choices != 0
+        idx = choices[valid] - 1
+        dims = np.full(N_PAIRS, 255, dtype=np.int64)
+        codes = np.zeros(N_PAIRS, dtype=np.float32)
+        dims[valid] = idx // len(SIDECAR_DELTAS_X100)
+        codes[valid] = SIDECAR_DELTAS_X100[idx % len(SIDECAR_DELTAS_X100)].astype(np.float32)
+    elif arr.size == N_PAIRS:
         choices = arr.astype(np.int64)
         valid = choices != 0
         idx = choices[valid] - 1

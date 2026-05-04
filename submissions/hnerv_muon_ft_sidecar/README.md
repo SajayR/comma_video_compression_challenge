@@ -8,18 +8,18 @@ Contents:
 - schema-driven decoder packing with fixed tensor order, per-tensor byte maps,
   and fp16 scales;
 - compact column-major uint8 latent packing;
-- Brotli-compressed sidecar with one candidate index per frame pair, selected
-  from `dim in 0..27` and `delta in {+-0.02, +-0.05, +-0.10}`;
+- base-169 packed sidecar with one candidate index per frame pair, selected from
+  `dim in 0..27` and `delta in {+-0.02, +-0.05, +-0.10}`;
 - PR #98's decode-side channel postprocess.
 
 Projected from the full 600-pair grid search:
 
 ```text
-archive.zip:        178,489 bytes
+archive.zip:        178,474 bytes
 SegNet distortion:  0.00056219
 PoseNet distortion: 0.00003288
-compression rate:   about 0.00475394
-projected score:    about 0.19320
+compression rate:   about 0.00475354
+projected score:    about 0.19319
 ```
 
 The sidecar is included in `archive.zip`; inflation does not read source video
