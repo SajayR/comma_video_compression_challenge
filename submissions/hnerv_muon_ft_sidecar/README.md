@@ -17,10 +17,10 @@ Contents:
 Projected from the full 600-pair grid search:
 
 ```text
-archive.zip:        178,260 bytes
+archive.zip:        178,258 bytes
 SegNet distortion:  about 0.00056018
 PoseNet distortion: about 0.00003286
-compression rate:   about 0.00474784
+compression rate:   about 0.00474779
 projected score:    about 0.19284
 ```
 

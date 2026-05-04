@@ -20,7 +20,7 @@ from model import HNeRVDecoder
 
 
 DECODER_BLOB_LEN = 162_164
-LATENT_BLOB_LEN = 15_389
+LATENT_BLOB_LEN = 15_387
 N_PAIRS = 600
 LATENT_DIM = 28
 BASE_CHANNELS = 36
@@ -62,8 +62,8 @@ DECODER_BYTE_MAPS = {
 }
 
 LATENT_DIM_ORDER = (
-    26, 0, 24, 15, 14, 21, 22, 18, 4, 11, 3, 6, 10, 16,
-    7, 8, 23, 5, 9, 25, 13, 19, 27, 1, 2, 17, 20, 12,
+    26, 0, 17, 15, 10, 24, 20, 12, 14, 21, 22, 18, 4, 11,
+    3, 7, 16, 2, 6, 8, 19, 23, 5, 9, 1, 13, 27, 25,
 )
 SIDECAR_DELTAS_X100 = np.array(
     [-10, -8, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 8, 10],
